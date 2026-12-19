@@ -118,13 +118,11 @@ class CachedLLM:
                 if self.calls_made() >= self.max_calls:
                     raise BudgetExceeded(f"hard cap of {self.max_calls} API calls reached")
                 time.sleep(2 ** attempt)
-            except (ConnectionRefusedError, ConnectionResetError, urllib.error.URLError) as e:
-                # refused/reset while connecting (URLError wraps connect + TLS failures):
-                # the request never reached the server, so retry without counting
-                if isinstance(e, urllib.error.URLError) and not isinstance(
-                        e.reason, (ConnectionRefusedError, ConnectionResetError, OSError)):
-                    self._bump({})
-                    raise
+            except urllib.error.URLError as e:
+                # urllib wraps every connect/TLS failure in URLError: the request never
+                # reached the server, so retry without counting. Raw ConnectionError,
+                # RemoteDisconnected and IncompleteRead come from the response phase and
+                # fall through to the counted branch below.
                 last_err = e
                 time.sleep(2 ** attempt)
             except Exception:

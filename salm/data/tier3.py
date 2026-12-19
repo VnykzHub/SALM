@@ -133,6 +133,21 @@ def _candidates(text: str, form: str):
     return []
 
 
+def _plausible(cand: str, answer: str, form: str) -> bool:
+    """For numeric forms, a trap within 0.1x..10x of the answer (or near 0 when the answer
+    is 0); numbers that merely appear early in prose are rejected."""
+    if form not in ("number", "percent", "money"):
+        return True
+    f = lambda x: float(re.sub(r"[$,%]", "", x))
+    try:
+        c, a = abs(f(cand)), abs(f(answer))
+    except ValueError:
+        return False
+    if a == 0:
+        return c <= 100
+    return 0.1 <= c / a <= 10
+
+
 def fix_tempting(answer: str, tempting: str, reasoning: str) -> str | None:
     """Make the tempting-wrong field a short value with the SAME FORM as the answer
     (time, fraction, percent, money, number, weekday, month) and different from it.
@@ -148,7 +163,7 @@ def fix_tempting(answer: str, tempting: str, reasoning: str) -> str | None:
             return cand
     for src in (t, reasoning):
         for c in _candidates(src, form):
-            if norm(c) != norm(answer):
+            if norm(c) != norm(answer) and _plausible(c, answer, form):
                 return c
     return None
 
