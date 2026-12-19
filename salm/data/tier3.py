@@ -99,21 +99,57 @@ def shingles(t, n=5):
     return {" ".join(w[i:i + n]) for i in range(max(len(w) - n + 1, 1))}
 
 
-_NUM = re.compile(r"-?\d+(?:[./]\d+)?%?")
+_FORMS = [
+    ("time", re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?\b")),
+    ("fraction", re.compile(r"-?\b\d+/\d+\b")),
+    ("percent", re.compile(r"-?\d+(?:\.\d+)?%")),
+    ("money", re.compile(r"\$\d[\d,]*(?:\.\d+)?")),
+    ("number", re.compile(r"-?\b\d+(?:\.\d+)?\b")),
+]
+_DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+_MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september",
+           "october", "november", "december"]
+
+
+def answer_form(a: str):
+    a = str(a).strip()
+    for name, pat in _FORMS:
+        if pat.fullmatch(a):
+            return name
+    if a.lower() in _DAYS:
+        return "day"
+    if a.lower() in _MONTHS:
+        return "month"
+    return "word"
+
+
+def _candidates(text: str, form: str):
+    if form in ("day", "month"):
+        vocab = _DAYS if form == "day" else _MONTHS
+        return [w.capitalize() for w in re.findall(r"[A-Za-z]+", text or "") if w.lower() in vocab]
+    pats = dict(_FORMS)
+    if form in pats:
+        return pats[form].findall(text or "")
+    return []
 
 
 def fix_tempting(answer: str, tempting: str, reasoning: str) -> str | None:
-    """Make the tempting-wrong field a short answer-shaped value different from the answer.
-    Kept as is if short (<= 20 chars) and different. Otherwise: the LAST number in the
-    tempting text (prose usually ends with the wrong conclusion), then the last number in
-    the reasoning that differs from the answer (an intermediate value). None -> drop row."""
-    t = str(tempting).strip()
-    if t and len(t) <= 20 and norm(t) != norm(answer):
-        return t
+    """Make the tempting-wrong field a short value with the SAME FORM as the answer
+    (time, fraction, percent, money, number, weekday, month) and different from it.
+      1. the field as is, if short and same form
+      2. the text before a " (" note, if that is short and same form
+      3. the FIRST same-form value in the tempting text (prose usually leads with it)
+      4. the first same-form value in the reasoning that differs from the answer
+    None -> drop the row rather than keep a mismatched trap."""
+    form = answer_form(answer)
+    t = str(tempting).strip().rstrip(".")
+    for cand in (t, t.split(" (")[0].strip()):
+        if cand and len(cand) <= 20 and norm(cand) != norm(answer) and (form == "word" or answer_form(cand) == form):
+            return cand
     for src in (t, reasoning):
-        nums = [m for m in _NUM.findall(src or "") if norm(m) != norm(answer)]
-        if nums:
-            return nums[-1]
+        for c in _candidates(src, form):
+            if norm(c) != norm(answer):
+                return c
     return None
 
 

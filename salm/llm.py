@@ -118,9 +118,20 @@ class CachedLLM:
                 if self.calls_made() >= self.max_calls:
                     raise BudgetExceeded(f"hard cap of {self.max_calls} API calls reached")
                 time.sleep(2 ** attempt)
-            except (urllib.error.URLError, ConnectionError) as e:  # never reached the server
+            except (ConnectionRefusedError, ConnectionResetError, urllib.error.URLError) as e:
+                # refused/reset while connecting (URLError wraps connect + TLS failures):
+                # the request never reached the server, so retry without counting
+                if isinstance(e, urllib.error.URLError) and not isinstance(
+                        e.reason, (ConnectionRefusedError, ConnectionResetError, OSError)):
+                    self._bump({})
+                    raise
                 last_err = e
                 time.sleep(2 ** attempt)
+            except Exception:
+                # anything after the request may have reached the server (IncompleteRead,
+                # RemoteDisconnected, ...) can be billed: count it so the ledger never undercounts
+                self._bump({})
+                raise
         if data is None:
             raise RuntimeError(f"could not reach {self.url} after 5 attempts: {last_err}")
         content = data["choices"][0]["message"]["content"]
