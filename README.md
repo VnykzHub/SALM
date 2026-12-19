@@ -16,6 +16,7 @@ salm/train.py           phase1_step, cache_teacher_hidden, phase2_step, runs A-E
 salm/evaluate.py        greedy decode, exact/substring match, attention audit (H5)
 salm/writer.py          signal writer: k samples, answer-match verify, self-distill
 salm/llm.py             DeepSeek client: hard call cap, disk cache, dry run, .env key
+salm/data/tier2.py      HF benchmarks (GSM8K, StrategyQA, BBH, K&K, classic CRT), 0 API calls
 salm/data/tier3.py      novel seed puzzles via API, solver-executed + fresh-solve check
 salm/summarize.py       runs/*/eval json -> runs/summary.md
 kaggle/kernel/          Kaggle kernel (2x T4): one run queue per GPU, resumable
@@ -64,6 +65,14 @@ kaggle kernels output vinayakm01/salm-training -p kaggle/output
 - Env overrides: `SALM_PRESET` (full|small|tiny), `SALM_EPOCHS`.
 - Eval decodes in batches of 32 rows (causal attention lets right-padded rows share a
   forward pass), roughly 20x faster than one row at a time.
+
+## Tier 2 (Hugging Face, no API)
+```bash
+pip install datasets
+python -m salm.data.tier2 --out data/tier2.jsonl     # HF_TOKEN read from .env
+```
+Each source is loaded independently and the report lists any that failed. Rows without
+benchmark reasoning (BBH) are `eval_only`. Public knights_knaves and BBH go to `ood`.
 
 ## API usage (DeepSeek), kept minimal
 | need | source | API calls |
