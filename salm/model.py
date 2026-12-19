@@ -255,3 +255,70 @@ def lm_loss(logits, ids, tmask):
     tgt = ids[:, 1:]
     m = tmask[:, 1:] & (tgt < N_BYTES)
     return F.cross_entropy(logits[:, :-1][m].float(), tgt[m])
+
+
+# --------------------------------------------------------------------------- cached decoding
+def _heads(x, mha):
+    B, T, D = x.shape
+    return x.view(B, T, mha.h, mha.dh).transpose(1, 2)
+
+
+@torch.no_grad()
+def decode_prefill(model, ids, real, sigs_batch, text_lens):
+    """KV-cached decoding, step 1. ids [B, L] LEFT-padded, real [B, L] True on real tokens.
+    Returns (logits of the last position [B, 256], state). Rows keep their own positions
+    (pads do not count), so results match the uncached right-padded forward."""
+    sig_ctx, sig_mask, _ = model.encode_signals(sigs_batch, text_lens)
+    B, L = ids.shape
+    pos = (real.long().cumsum(1) - 1).clamp(min=0)
+    x = model.tok_emb(ids) + model.pos_emb(pos)
+    causal = torch.tril(torch.ones(L, L, dtype=torch.bool, device=ids.device))
+    allow = causal[None] & real[:, None, :]                       # [B, L, L]
+    allow = allow | torch.eye(L, dtype=torch.bool, device=ids.device)[None]  # pads attend to self
+    cache = []
+    for blk in model.dec:
+        a = blk.attn
+        h = blk.ln1(x)
+        q = _heads(a.q(h), a)
+        k, v = a.kv(h).chunk(2, dim=-1)
+        k, v = _heads(k, a), _heads(v, a)
+        o = F.scaled_dot_product_attention(q, k, v, attn_mask=allow[:, None])
+        x = x + a.o(o.transpose(1, 2).reshape(B, L, -1))
+        xa = blk.xattn
+        mk, mv = xa.kv(sig_ctx).chunk(2, dim=-1)
+        mk, mv = _heads(mk, xa), _heads(mv, xa)
+        c = F.scaled_dot_product_attention(_heads(xa.q(blk.ln2(x)), xa), mk, mv,
+                                           attn_mask=~sig_mask[:, None, None, :])
+        x = x + xa.o(c.transpose(1, 2).reshape(B, L, -1))
+        x = x + blk.mlp(blk.ln3(x))
+        cache.append([k, v, mk, mv])
+    logits = model.lm_head(model.ln_f(x[:, -1]))
+    state = {"cache": cache, "real": real, "pos": pos[:, -1], "sig_mask": sig_mask}
+    return logits, state
+
+
+@torch.no_grad()
+def decode_step(model, tok, state):
+    """Feed one token per row (LongTensor [B]); returns logits [B, 256] and updates state."""
+    B = tok.size(0)
+    pos = state["pos"] + 1
+    if int(pos.max()) >= model.cfg.max_len:
+        raise ValueError("sequence exceeds max_len")
+    x = (model.tok_emb(tok) + model.pos_emb(pos))[:, None]
+    real = torch.cat([state["real"], torch.ones(B, 1, dtype=torch.bool, device=tok.device)], 1)
+    for blk, c in zip(model.dec, state["cache"]):
+        a = blk.attn
+        h = blk.ln1(x)
+        q = _heads(a.q(h), a)
+        k, v = a.kv(h).chunk(2, dim=-1)
+        c[0] = torch.cat([c[0], _heads(k, a)], 2)
+        c[1] = torch.cat([c[1], _heads(v, a)], 2)
+        o = F.scaled_dot_product_attention(q, c[0], c[1], attn_mask=real[:, None, None, :])
+        x = x + a.o(o.transpose(1, 2).reshape(B, 1, -1))
+        xa = blk.xattn
+        cc = F.scaled_dot_product_attention(_heads(xa.q(blk.ln2(x)), xa), c[2], c[3],
+                                            attn_mask=~state["sig_mask"][:, None, None, :])
+        x = x + xa.o(cc.transpose(1, 2).reshape(B, 1, -1))
+        x = x + blk.mlp(blk.ln3(x))
+    state["real"], state["pos"] = real, pos
+    return model.lm_head(model.ln_f(x[:, 0])), state

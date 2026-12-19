@@ -3,7 +3,8 @@
 Layout on Kaggle:
   /kaggle/input/.../salm-code/   flattened .py files (salm--model.py -> salm/model.py)
   /kaggle/input/.../salm-data/   train.jsonl, test_in.jsonl, ood.jsonl, signals.pkl
-  /kaggle/input/.../salm-ckpt/   runs/<RUN>/phase{1,2}.pt   [optional, read-only resume]
+  /kaggle/input/.../<prev>/      runs/<RUN>/...              [optional: a previous session's
+                                 output (kernel_resume/ attaches salm-training's output)]
   /kaggle/working/               SALM/ (code), runs/, logs/  [writable, notebook output]
 
 The model is 42M params, so DDP buys nothing: the two T4s run two independent run
@@ -104,13 +105,27 @@ def build_cmd(kind, run, extra):
 
 
 def queue_script(gpu):
-    """One shell script per GPU so the queue keeps going if a single step fails."""
+    """One shell script per GPU so the queue keeps going if a single step fails.
+    Finished evals are skipped (their json exists); finished training phases are skipped
+    by salm.train itself, so a resumed session only does what is left."""
     lines = ["set -u", f"cd {REPO}"]
     for kind, run, extra in QUEUES[gpu]:
         cmd = " ".join(f"'{c}'" for c in build_cmd(kind, run, extra))
         log = LOGS / f"gpu{gpu}_{kind}_{run.replace(':', '_')}.log"
-        lines.append(f"echo '>>> {kind} {run}'; {cmd} > {log} 2>&1 || echo 'FAILED {kind} {run}'")
+        step = f"echo '>>> {kind} {run}'; {cmd} > {log} 2>&1 || echo 'FAILED {kind} {run}'"
+        if kind == "eval":
+            done = f"{run_dir(run)}/{extra[0]}.eval_{extra[0]}.json"
+            step = f"if [ -f '{done}' ]; then echo 'skip eval {run} (done)'; else {step}; fi"
+        lines.append(step)
     return "\n".join(lines)
+
+
+def last_line(path):
+    try:
+        lines = [l for l in path.read_text(errors="replace").splitlines() if l.strip()]
+        return lines[-1][-140:] if lines else ""
+    except OSError:
+        return ""
 
 
 def main():
@@ -143,10 +158,12 @@ def main():
     t0 = time.time()
     while any(p.poll() is None for p in procs):
         time.sleep(60)
-        print(f"[{(time.time() - t0) / 60:.0f} min] " +
-              " | ".join((LOGS / f"queue_gpu{g}.log").read_text().strip().splitlines()[-1:][0]
-                         if (LOGS / f"queue_gpu{g}.log").read_text().strip() else "starting" for g in gpus),
-              flush=True)
+        parts = []
+        for g in gpus:
+            step = last_line(LOGS / f"queue_gpu{g}.log") or "starting"
+            logs = sorted(LOGS.glob(f"gpu{g}_*.log"), key=lambda p: p.stat().st_mtime)
+            parts.append(f"{step} :: {last_line(logs[-1]) if logs else ''}")
+        print(f"[{(time.time() - t0) / 60:.0f} min] " + " | ".join(parts), flush=True)
     subprocess.call([sys.executable, "-m", "salm.summarize", "--runs", str(RUNS)], cwd=str(REPO), env=env)
 
 

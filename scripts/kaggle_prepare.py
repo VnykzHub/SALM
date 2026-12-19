@@ -55,6 +55,14 @@ def main():
             shutil.copy2(data / name, up / name)
     json.dump({"title": "SALM data", "id": f"{OWNER}/salm-data", "licenses": [{"name": "unknown"}]},
               open(up / "dataset-metadata.json", "w"), indent=1)
+    # resume kernel: same script, plus salm-training's output (runs/) as an input
+    rk = ROOT / "kaggle" / "kernel_resume"
+    rk.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / "kaggle" / "kernel" / "run_kernel.py", rk / "run_kernel.py")
+    meta = json.load(open(ROOT / "kaggle" / "kernel" / "kernel-metadata.json"))
+    meta.update(id=f"{OWNER}/salm-training-resume", title="SALM training resume",
+                kernel_sources=[f"{OWNER}/salm-training"])
+    json.dump(meta, open(rk / "kernel-metadata.json", "w"), indent=2)
     print(f"code files: {len(list(code.glob('*.py')))}  data files: {len(list(up.iterdir()))}")
     print(__doc__)
 

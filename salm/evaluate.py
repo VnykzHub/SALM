@@ -29,16 +29,50 @@ _ANS_RE = re.compile(r"The answer is:\s*(.+?)\.?\s*$", re.S)
 
 
 @torch.no_grad()
-def generate_batch(model, rows, sigs, mode="phase2", n_pause=6, max_new=400, sample=False, temp=1.0, gen=None):
-    """Batched greedy/sampled decoding. Rows are right-padded; because attention is
-    causal, padding after a row's last token never affects it, so each step reads the
-    logits at every row's own last position. Returns [generated ids after ASST] per row."""
+def generate_batch(model, rows, sigs, mode="phase2", n_pause=6, max_new=400, sample=False, temp=1.0, gen=None,
+                   cached=True):
+    """Batched greedy/sampled decoding with a KV cache (prompt encoded once, then one
+    token per step). Rows are left-padded; each keeps its own positions. Stops as soon as
+    every row has emitted END. Returns [generated ids after ASST] per row.
+    cached=False uses the original full-recompute path (kept for testing)."""
+    from .model import decode_prefill, decode_step
     model.eval()
     forced = [REASON] + ([pause_id(k) for k in range(n_pause)] + [ANS] if mode == "phase2" else [])
-    seqs = [prompt_ids(r) + forced for r in rows]
-    starts = [len(prompt_ids(r)) for r in rows]
-    done = [False] * len(rows)
+    prompts = [prompt_ids(r) + forced for r in rows]
     tl = [len(r["puzzle"]) for r in rows]
+    if not cached:
+        return _generate_uncached(model, rows, sigs, prompts, tl, len(forced), max_new, sample, temp, gen)
+    budget = model.cfg.max_len - 1
+    prompts = [p[-(budget - max_new):] if len(p) > budget - max_new else p for p in prompts]
+    L = max(len(p) for p in prompts)
+    ids = torch.zeros(len(rows), L, dtype=torch.long, device=model.device)
+    real = torch.zeros(len(rows), L, dtype=torch.bool, device=model.device)
+    for i, p in enumerate(prompts):
+        ids[i, L - len(p):] = torch.tensor(p, device=model.device)
+        real[i, L - len(p):] = True
+    logits, state = decode_prefill(model, ids, real, sigs, tl)
+    outs = [list(forced) for _ in rows]
+    done = torch.zeros(len(rows), dtype=torch.bool, device=model.device)
+    for _ in range(max_new):
+        logits = logits.float()
+        if sample:
+            nxt = torch.multinomial((logits / temp).softmax(-1).cpu(), 1, generator=gen).squeeze(1).to(model.device)
+        else:
+            nxt = logits.argmax(-1)
+        for i in range(len(rows)):
+            if not done[i]:
+                outs[i].append(int(nxt[i]))
+        done |= nxt == END
+        if bool(done.all()):
+            break
+        logits, state = decode_step(model, nxt, state)
+    return outs
+
+
+def _generate_uncached(model, rows, sigs, prompts, tl, n_forced, max_new, sample, temp, gen):
+    seqs = [list(p) for p in prompts]
+    starts = [len(p) - n_forced for p in prompts]
+    done = [False] * len(rows)
     for _ in range(max_new):
         if all(done):
             break

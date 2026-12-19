@@ -184,10 +184,11 @@ def train_phase(model, rows, sig_cache, phase, epochs, bs, lr, n_pause, out_dir=
                 break
         finished = ep == epochs - 1 or bool(max_steps and step >= max_steps)
         if ck_path is not None:
-            save_ckpt(model, ck_path, extra={
-                "epoch": ep, "step": step, "n_pause": n_pause, "done": finished,
-                "opt": opt.state_dict(), "sched": sched.state_dict(),
-                "scaler": scaler.state_dict() if scaler is not None else None})
+            extra = {"epoch": ep, "step": step, "n_pause": n_pause, "done": finished}
+            if not finished:  # optimizer state only while resumable; keeps outputs ~3x smaller
+                extra.update(opt=opt.state_dict(), sched=sched.state_dict(),
+                             scaler=scaler.state_dict() if scaler is not None else None)
+            save_ckpt(model, ck_path, extra=extra)
         if finished:
             break
     return hist
