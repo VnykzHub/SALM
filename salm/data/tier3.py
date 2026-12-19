@@ -81,10 +81,10 @@ def run_solver(code: str, timeout=5.0) -> str | None:
         return None
     with tempfile.TemporaryDirectory() as d:
         src = Path(d) / "solver.py"
-        src.write_text(code + "\n\nprint(str(solve()))\n")
+        src.write_text(code + "\n\nprint(str(solve()))\n", encoding="utf-8")
         try:
-            r = subprocess.run([sys.executable, "-I", str(src)], cwd=d, capture_output=True,
-                               text=True, timeout=timeout)
+            r = subprocess.run([sys.executable, "-I", "-X", "utf8", str(src)], cwd=d, capture_output=True,
+                               text=True, encoding="utf-8", errors="replace", timeout=timeout)
         except subprocess.TimeoutExpired:
             return None
         return r.stdout.strip().splitlines()[-1] if r.returncode == 0 and r.stdout.strip() else None
@@ -99,11 +99,34 @@ def shingles(t, n=5):
     return {" ".join(w[i:i + n]) for i in range(max(len(w) - n + 1, 1))}
 
 
-def generate_seeds(llm: CachedLLM, n_accept=100, families=SEED_FAMILIES, oversample=2.5, existing=()):
+_NUM = re.compile(r"-?\d+(?:[./]\d+)?%?")
+
+
+def fix_tempting(answer: str, tempting: str, reasoning: str) -> str | None:
+    """Make the tempting-wrong field a short answer-shaped value different from the answer.
+    Kept as is if short (<= 20 chars) and different. Otherwise: the LAST number in the
+    tempting text (prose usually ends with the wrong conclusion), then the last number in
+    the reasoning that differs from the answer (an intermediate value). None -> drop row."""
+    t = str(tempting).strip()
+    if t and len(t) <= 20 and norm(t) != norm(answer):
+        return t
+    for src in (t, reasoning):
+        nums = [m for m in _NUM.findall(src or "") if norm(m) != norm(answer)]
+        if nums:
+            return nums[-1]
+    return None
+
+
+def generate_seeds(llm: CachedLLM, n_accept=100, families=SEED_FAMILIES, oversample=2.5, existing=(),
+                   out_acc=None, out_stats=None):
+    """out_acc / out_stats, if given, are filled in place so a caller keeps partial
+    results when the call cap is hit mid-run."""
     per_fam = math.ceil(n_accept / len(families))
     max_tries = math.ceil(per_fam * oversample)
-    accepted, stats = [], {"gen_calls": 0, "check_calls": 0, "bad_json": 0, "solver_fail": 0,
-                           "checker_disagree": 0, "near_dup": 0, "accepted": 0}
+    accepted = out_acc if out_acc is not None else []
+    stats = out_stats if out_stats is not None else {}
+    stats.update({"gen_calls": 0, "check_calls": 0, "bad_json": 0, "solver_fail": 0,
+                  "checker_disagree": 0, "near_dup": 0, "accepted": 0})
     seen = [shingles(t) for t in existing]
     for fam in families:
         got = 0
@@ -135,10 +158,14 @@ def generate_seeds(llm: CachedLLM, n_accept=100, families=SEED_FAMILIES, oversam
             if not m or norm(m.group(1)) != norm(c["answer"]):
                 stats["checker_disagree"] += 1
                 continue
+            reasoning = c["reasoning"] if isinstance(c["reasoning"], str) else " ".join(map(str, c["reasoning"]))
+            tempt = fix_tempting(c["answer"], c["tempting"], reasoning)
+            if tempt is None:
+                stats["bad_tempting"] = stats.get("bad_tempting", 0) + 1
+                continue
             seen.append(sh)
-            reasoning = c["reasoning"] if isinstance(c["reasoning"], str) else " ".join(c["reasoning"])
             accepted.append({"family": fam, "puzzle": c["puzzle"], "answer": str(c["answer"]),
-                             "tempting": str(c["tempting"]), "reasoning": reasoning, "tier": 3})
+                             "tempting": tempt, "reasoning": reasoning, "tier": 3})
             got += 1
             stats["accepted"] += 1
     return accepted, stats
@@ -167,6 +194,7 @@ def main():
     g.add_argument("--plan", action="store_true", help="print the estimate; no network")
     g.add_argument("--dry-run", action="store_true", help="walk the pipeline against the cache; no network")
     g.add_argument("--run", action="store_true", help="make real calls (needs DEEPSEEK_API_KEY)")
+    g.add_argument("--repair", action="store_true", help="fix tempting fields in an existing --out file; no calls")
     ap.add_argument("--n-accept", type=int, default=100)
     ap.add_argument("--max-calls", type=int, default=400)
     ap.add_argument("--model", default="deepseek-chat")
@@ -174,6 +202,19 @@ def main():
     ap.add_argument("--data", default="data")
     ap.add_argument("--out", default="data/tier3.jsonl")
     a = ap.parse_args()
+    if a.repair:
+        rows = [json.loads(l) for l in open(a.out, encoding="utf-8")]
+        kept = []
+        for r in rows:
+            t = fix_tempting(r["answer"], r["tempting"], r["reasoning"])
+            if t is not None:
+                kept.append({**r, "tempting": t})
+        with open(a.out, "w", encoding="utf-8") as f:
+            for r in kept:
+                f.write(json.dumps(r) + "\n")
+        changed = sum(1 for k in kept if k["tempting"] != next(r["tempting"] for r in rows if r is not k and r.get("puzzle") == k.get("puzzle")))
+        print(f"repair: {len(rows)} rows in, {len(kept)} kept, {changed} tempting fields replaced")
+        return
     print(json.dumps(plan(a.n_accept, a.max_calls), indent=1))
     if a.plan:
         return
@@ -183,10 +224,15 @@ def main():
         p = Path(a.data) / f"{name}.jsonl"
         if p.exists():
             existing += [json.loads(l)["puzzle"] for l in open(p)]
-    acc, stats = generate_seeds(llm, a.n_accept, existing=existing)
+    from ..llm import BudgetExceeded
+    acc, stats = [], {}
+    try:
+        acc, stats = generate_seeds(llm, a.n_accept, existing=existing, out_acc=acc, out_stats=stats)
+    except BudgetExceeded as e:  # keep what was accepted before the cap
+        print(f"stopped: {e}")
     print(json.dumps({"stats": stats, "llm": llm.report()}, indent=1))
     if a.run:
-        with open(a.out, "w") as f:
+        with open(a.out, "w", encoding="utf-8") as f:
             for i, r in enumerate(acc):
                 f.write(json.dumps({**r, "id": f"tier3_{r['family']}_{i:05d}"}) + "\n")
         print(f"wrote {len(acc)} rows to {a.out}")
