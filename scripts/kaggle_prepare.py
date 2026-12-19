@@ -21,9 +21,16 @@ OWNER = "vinayakm01"
 
 
 def main():
-    data = ROOT / "data"
-    if not (data / "train.jsonl").exists():
-        subprocess.check_call([sys.executable, "-m", "salm.data.build", "--out", str(data)], cwd=ROOT)
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data", default=None, help="default: data_full if it exists, else data")
+    a = ap.parse_args()
+    if not (ROOT / "data" / "train.jsonl").exists():
+        subprocess.check_call([sys.executable, "-m", "salm.data.build", "--out", "data"], cwd=ROOT)
+    if a.data is None and ((ROOT / "data" / "tier2.jsonl").exists() or (ROOT / "data" / "tier3.jsonl").exists()):
+        subprocess.check_call([sys.executable, "-m", "salm.data.merge", "--data", "data", "--out", "data_full"], cwd=ROOT)
+    data = ROOT / (a.data or ("data_full" if (ROOT / "data_full" / "train.jsonl").exists() else "data"))
+    print(f"using dataset: {data}")
     if not (data / "signals.pkl").exists():
         subprocess.check_call([sys.executable, "-m", "salm.signals", "--data", str(data)], cwd=ROOT)
 
@@ -43,8 +50,9 @@ def main():
     if up.exists():
         shutil.rmtree(up)
     up.mkdir(parents=True)
-    for name in ["train.jsonl", "test_in.jsonl", "ood.jsonl", "signals.pkl", "build_report.json"]:
-        shutil.copy2(data / name, up / name)
+    for name in ["train.jsonl", "test_in.jsonl", "ood.jsonl", "signals.pkl", "build_report.json", "merge_report.json"]:
+        if (data / name).exists():
+            shutil.copy2(data / name, up / name)
     json.dump({"title": "SALM data", "id": f"{OWNER}/salm-data", "licenses": [{"name": "unknown"}]},
               open(up / "dataset-metadata.json", "w"), indent=1)
     print(f"code files: {len(list(code.glob('*.py')))}  data files: {len(list(up.iterdir()))}")

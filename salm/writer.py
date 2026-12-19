@@ -165,9 +165,10 @@ def main():
     model, _ = load_ckpt(a.ckpt, device)
     data = load(Path(a.data))
     sig = load_signal_cache(Path(a.data) / "signals.pkl")
-    writer = SignalWriter(model, load_extractor(Path(a.data) / "extractor.pkl"))
+    ex = load_extractor(Path(a.data) / "extractor.pkl")
+    writer = SignalWriter(model, ex, families=ex.fam_names)
     seen = {r["puzzle"] for rows in data.values() for r in rows}
-    rows = fresh_puzzles(a.n_per_family, a.seed, seen)
+    rows = fresh_puzzles(a.n_per_family, a.seed, seen)  # Tier-1 generators: only templated families
     acc, hist = distill(writer, rows, sig, a.rounds, a.k, a.temp, self_consistency=a.self_consistency,
                         base_rows=data["train"])
     with open(a.out, "w") as f:

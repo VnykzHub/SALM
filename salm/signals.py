@@ -25,7 +25,7 @@ import numpy as np
 
 warnings.filterwarnings("ignore", category=FutureWarning, module="sklearn")
 
-from .data.families import NAMES, TRAIN_FAMILIES
+from .data.families import NAMES
 
 TECHNIQUES = ["regex", "bow", "tfidf", "bm25", "word2vec", "fasttext", "gliner", "position"]
 W2V_DIM = 64
@@ -146,8 +146,10 @@ class SignalExtractor:
         from sklearn.linear_model import LogisticRegression
 
         texts = [r["puzzle"] for r in train_rows]
-        y = [TRAIN_FAMILIES.index(r["family"]) for r in train_rows]
-        self.fam_names = TRAIN_FAMILIES
+        # label space = families present in the train split (8 for Tier 1, more once
+        # Tier 2/3 are merged); OOD families are never in it
+        self.fam_names = sorted({r["family"] for r in train_rows})
+        y = [self.fam_names.index(r["family"]) for r in train_rows]
 
         self.bow_vec = CountVectorizer(token_pattern=r"[A-Za-z']+", lowercase=True, min_df=2)
         Xb = self.bow_vec.fit_transform(texts)

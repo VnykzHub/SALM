@@ -17,6 +17,7 @@ salm/evaluate.py        greedy decode, exact/substring match, attention audit (H
 salm/writer.py          signal writer: k samples, answer-match verify, self-distill
 salm/llm.py             DeepSeek client: hard call cap, disk cache, dry run, .env key
 salm/data/tier2.py      HF benchmarks (GSM8K, StrategyQA, BBH, K&K, classic CRT), 0 API calls
+salm/data/merge.py      merge Tiers 1-3 into data_full/ (family split kept)
 salm/data/tier3.py      novel seed puzzles via API, solver-executed + fresh-solve check
 salm/summarize.py       runs/*/eval json -> runs/summary.md
 kaggle/kernel/          Kaggle kernel (2x T4): one run queue per GPU, resumable
@@ -48,7 +49,7 @@ dropped technique's tokenizer weights are simply unused but the decoder was trai
 ## Kaggle (2x T4)
 Adapted from the KaggleOPS layout (code dataset + data dataset + script kernel).
 ```bash
-python scripts/kaggle_prepare.py                 # data, signals, kaggle/upload_{code,data}
+python scripts/kaggle_prepare.py                 # merges tiers -> data_full, signals, kaggle/upload_{code,data}
 kaggle datasets create -p kaggle/upload_code     # later: kaggle datasets version -p ... -m "msg"
 kaggle datasets create -p kaggle/upload_data
 kaggle kernels push -p kaggle/kernel
@@ -91,6 +92,12 @@ Every response is cached in `api_cache/` (re-runs cost 0 calls), and `api_cache/
 counts real calls across runs; the run stops at the cap. `--n-accept 50` roughly halves it.
 
 ## Data
+With Tier 2 and 3 present, `python -m salm.data.merge` writes `data_full/`: Tier-2 gsm8k
+and strategyqa plus the Tier-3 seed families join train (15% row holdout to test_in),
+the 7 classic CRT items are test_in only, and public knights_knaves + BBH go to ood.
+The family classifiers then cover every train family (n_fam is read from the signal cache).
+
+Tier 1 alone:
 | split | rows | families |
 |---|---|---|
 | train | 1,704 | 8 train families x 213 |

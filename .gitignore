@@ -9,3 +9,5 @@ kaggle/upload_data/
 kaggle/output/
 api_cache/
 .env
+data_full/signals.pkl
+data_full/extractor.pkl

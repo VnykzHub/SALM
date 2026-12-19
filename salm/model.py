@@ -29,7 +29,12 @@ from .tokens import N_BYTES, PAD
 
 TECH_ID = {t: i for i, t in enumerate(TECHNIQUES)}
 SIG_LABELS = ["number", "money", "time", "percent", "number_word", "person", "object", "role",
-              *ALL_FAMILIES, "__other"]
+              *ALL_FAMILIES,
+              # Tier-2 and Tier-3 families
+              "gsm8k", "strategyqa", "crt_classic", "bbh_tracking", "bbh_logic",
+              "calendar_reasoning", "clock_angles", "counting_combinatorics", "probability_simple",
+              "unit_conversion_trap", "percent_change_trap",
+              "__other"]
 LABEL_ID = {l: i for i, l in enumerate(SIG_LABELS)}
 CLS_TECH = len(TECHNIQUES)  # extra "technique" id for the always-present [SIG] token
 
@@ -44,7 +49,7 @@ class SALMConfig:
     n_tok_layers: int = 8
     n_sig_layers: int = 2
     n_heads: int = 8
-    n_fam: int = len(TRAIN_FAMILIES)
+    n_fam: int = len(TRAIN_FAMILIES)  # set from the signal cache in train.py
     max_pause: int = 10
     max_len: int = 1536
     dropout: float = 0.1

@@ -233,7 +233,8 @@ def main():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     data = load(Path(a.data))
     sig_cache = load_signal_cache(Path(a.data) / "signals.pkl")
-    cfg = SALMConfig(**PRESETS[a.preset], techniques=list(techs))
+    n_fam = len(next(iter(sig_cache.values()))["bow"]["proba"])  # train families in this dataset
+    cfg = SALMConfig(**PRESETS[a.preset], techniques=list(techs), n_fam=n_fam)
     out.mkdir(parents=True, exist_ok=True)
     json.dump({"run": a.run, "cfg": cfg.to_dict(), "args": vars(a)}, open(out / "config.json", "w"), indent=1)
 
