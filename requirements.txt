@@ -1,0 +1,7 @@
+torch>=2.2
+numpy
+scikit-learn
+gensim
+# optional, for the real extractors (see salm/signals.py):
+# gliner        # needs huggingface.co access for urchade/gliner_small-v2.1
+# fasttext

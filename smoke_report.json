@@ -1,0 +1,100 @@
+{
+ "rows": {
+  "train": 272,
+  "test_in": 48,
+  "ood": 24
+ },
+ "phase1_len_vs_phase2_len": [
+  530,
+  246
+ ],
+ "params": 302400,
+ "phase1_lm_first_last": [
+  5.519,
+  3.157
+ ],
+ "teacher_cache_row0": [
+  [
+   5,
+   64
+  ],
+  [
+   3,
+   64
+  ]
+ ],
+ "phase2_align_first_last": [
+  0.154,
+  0.097
+ ],
+ "phase2_lm_first_last": [
+  3.27,
+  1.607
+ ],
+ "eval_phase1": {
+  "exact_match": 0.0,
+  "substring_match": 0.0,
+  "mean_output_tokens": 301.0
+ },
+ "eval_phase2": {
+  "exact_match": 0.0,
+  "substring_match": 0.0,
+  "mean_output_tokens": 184.16666666666666
+ },
+ "sample_phase1": "<reason>t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t t ",
+ "sample_phase2": "<reason><p0><p1><p2><p3><p4><p5><ans>Ther answer answer ans. ans. answer ans. answer answer answer answer answer answer ans. answer answer ans. ans. ans. ans. ans. answer ans. ans. ans. answer ans. ans.<end>",
+ "audit_mass": {
+  "regex": 0.121,
+  "bow": 0.089,
+  "tfidf": 0.089,
+  "bm25": 0.133,
+  "word2vec": 0.045,
+  "fasttext": 0.089,
+  "gliner": 0.213,
+  "position": 0.177,
+  "[SIG]": 0.044
+ },
+ "writer_verified_one_row": {
+  "k": 3,
+  "n_correct": 0,
+  "majority": ""
+ },
+ "writer_distill_history": [
+  {
+   "rows": 16,
+   "samples": 48,
+   "correct_samples": 0,
+   "new_unique": 0,
+   "round": 0,
+   "accept_rate": 0.0
+  }
+ ],
+ "writer_accepted_rows": 0,
+ "overfit_phase1_exact": 1.0,
+ "overfit_phase2_exact": 1.0,
+ "overfit_output_tokens_p1_vs_p2": [
+  152.625,
+  30.0
+ ],
+ "overfit_writer_history": [
+  {
+   "rows": 8,
+   "samples": 24,
+   "correct_samples": 24,
+   "rows_accepted": 8,
+   "new_unique": 8,
+   "round": 0,
+   "accept_rate": 1.0
+  },
+  {
+   "rows": 8,
+   "samples": 24,
+   "correct_samples": 24,
+   "rows_accepted": 8,
+   "new_unique": 8,
+   "round": 1,
+   "accept_rate": 1.0
+  }
+ ],
+ "total_seconds": 160.2
+}
