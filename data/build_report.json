@@ -1,0 +1,43 @@
+{
+ "crt_bat_ball": {
+  "ok": 250,
+  "dup": 2
+ },
+ "crt_machines": {
+  "ok": 250
+ },
+ "crt_lilypad": {
+  "ok": 250,
+  "dup": 58
+ },
+ "math_multistep": {
+  "ok": 250,
+  "gap_reject": 353
+ },
+ "math_age": {
+  "ok": 250,
+  "gap_reject": 112,
+  "dup": 40
+ },
+ "math_work_rate": {
+  "ok": 250,
+  "gap_reject": 290,
+  "dup": 29
+ },
+ "mixture": {
+  "ok": 250,
+  "gap_reject": 68
+ },
+ "sequence": {
+  "gap_reject": 205,
+  "ok": 250,
+  "dup": 129
+ },
+ "knights_knaves": {
+  "ok": 100
+ },
+ "river_crossing": {
+  "ok": 100,
+  "dup": 76
+ }
+}
