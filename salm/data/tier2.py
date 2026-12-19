@@ -136,7 +136,9 @@ def knights_knaves(n, rng):
         flip = list(sol)
         flip[0] = not flip[0]
         tempt = ", ".join(f"{nm} is a {'knight' if s else 'knave'}" for nm, s in zip(names, flip))
-        reasoning = ex.get("solution_text") or ""
+        # cot_repeat_steps is the dataset's case analysis; solution_text only restates the answer
+        steps = ex.get("cot_repeat_steps") or []
+        reasoning = " ".join(steps) if steps else (ex.get("solution_text") or "")
         out.append((q, ans, tempt, reasoning, f"If {tempt}, some statement contradicts its speaker's type."))
         if len(out) >= n:
             break

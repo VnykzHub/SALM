@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -100,13 +101,31 @@ class CachedLLM:
         req = urllib.request.Request(self.url, data=json.dumps(body).encode(), method="POST",
                                      headers={"Content-Type": "application/json",
                                               "Authorization": f"Bearer {key_env}"})
-        self._bump({})  # count the attempt before sending: a failed call still counts toward the cap
-        with urllib.request.urlopen(req, timeout=self.timeout) as r:
-            data = json.load(r)
+        # Retry only failures where the request never reached the server (connection
+        # refused/reset during connect or TLS). Anything the server answered counts.
+        data, last_err = None, None
+        for attempt in range(5):
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                    data = json.load(r)
+                break
+            except urllib.error.HTTPError:
+                self._bump({})  # server answered with an error: counts toward the cap
+                raise
+            except TimeoutError as e:  # may have been delivered and billed: count it
+                self._bump({})
+                last_err = e
+                if self.calls_made() >= self.max_calls:
+                    raise BudgetExceeded(f"hard cap of {self.max_calls} API calls reached")
+                time.sleep(2 ** attempt)
+            except (urllib.error.URLError, ConnectionError) as e:  # never reached the server
+                last_err = e
+                time.sleep(2 ** attempt)
+        if data is None:
+            raise RuntimeError(f"could not reach {self.url} after 5 attempts: {last_err}")
         content = data["choices"][0]["message"]["content"]
         usage = data.get("usage", {})
-        for k in ("prompt_tokens", "completion_tokens"):
-            self.usage[k] += int(usage.get(k, 0))
+        self._bump(usage)
         json.dump({"content": content, "usage": usage, "model": self.model, "t": time.time(),
                    "messages": messages}, open(path, "w"))
         return content
