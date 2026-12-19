@@ -172,6 +172,15 @@ class SignalExtractor:
         self.bm25_ids = [r["id"] for r in train_rows]
         self.bm25_fam = [r["family"] for r in train_rows]
         self.bm25 = BM25Okapi(sents)
+        # Global scale: the 95th percentile of each train puzzle's best non-self match.
+        # Scores are divided by this fixed number (not by the query's own max), so a weak
+        # best match on an OOD puzzle stays weak instead of being stretched to 1.0.
+        best = []
+        for i, q in enumerate(sents[: min(len(sents), 500)]):
+            sc = self.bm25.get_scores(q)
+            sc[i] = -1
+            best.append(float(sc.max()))
+        self.bm25_scale = float(np.percentile(best, 95)) if best else 1.0
         return self
 
     def _clf_payload(self, vec, clf, text):
@@ -199,11 +208,12 @@ class SignalExtractor:
 
         scores = self.bm25.get_scores(words)
         ranked = []
-        mx = max(float(scores.max()), 1e-6)
+        mx = max(getattr(self, "bm25_scale", float(scores.max())), 1e-6)
         for i in np.argsort(-scores):
             if self.bm25_ids[i] == row["id"]:
                 continue  # no self-retrieval
-            ranked.append({"idx": int(i), "family": self.bm25_fam[i], "score": round(float(scores[i]) / mx, 4)})
+            ranked.append({"idx": int(i), "family": self.bm25_fam[i],
+                           "score": round(min(float(scores[i]) / mx, 1.5), 4)})
             if len(ranked) >= self.bm25_k:
                 break
 
