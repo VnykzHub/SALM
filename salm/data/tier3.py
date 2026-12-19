@@ -48,8 +48,37 @@ ANSWER: <answer>
 Puzzle: {puzzle}"""
 
 
+SAFE_IMPORTS = {"math", "fractions", "itertools", "functools", "collections", "decimal", "statistics",
+                "datetime", "calendar", "re", "string", "operator", "heapq", "bisect"}
+BANNED_NAMES = {"open", "exec", "eval", "compile", "__import__", "input", "globals", "locals", "vars",
+                "getattr", "setattr", "delattr", "breakpoint", "exit", "quit", "help"}
+
+
+def solver_is_safe(code: str) -> bool:
+    """Static check before running LLM-written code on the user's machine: only pure-compute
+    stdlib imports, no file/process/network access, no dynamic code or dunder tricks."""
+    import ast
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import) and any(a.name.split(".")[0] not in SAFE_IMPORTS for a in node.names):
+            return False
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] not in SAFE_IMPORTS:
+            return False
+        if isinstance(node, ast.Name) and node.id in BANNED_NAMES:
+            return False
+        if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
+            return False
+    return True
+
+
 def run_solver(code: str, timeout=5.0) -> str | None:
-    """Execute solver code in a fresh, isolated interpreter (-I, empty temp cwd, timeout)."""
+    """Execute solver code in a fresh, isolated interpreter (-I, empty temp cwd, timeout),
+    only after the static safety check passes."""
+    if not solver_is_safe(code):
+        return None
     with tempfile.TemporaryDirectory() as d:
         src = Path(d) / "solver.py"
         src.write_text(code + "\n\nprint(str(solve()))\n")
