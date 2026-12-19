@@ -1,0 +1,167 @@
+"""Tier 3: novel seed puzzles from an LLM, verified by executed solver + a fresh solve.
+
+API usage is kept minimal on purpose:
+  * In-distribution reasoning comes from Tier-1 templates and the signal writer (0 calls).
+  * OOD val families (knights_knaves, river_crossing) are generated programmatically by
+    Tier 1 with solver-checked reasoning (0 calls).
+  * The API is used only for a small set of NOVEL puzzle structures (default 100
+    accepted), plus, optionally, reasoning for rows the writer could not verify.
+  * Hard cap, disk cache and dry run come from salm.llm.CachedLLM. Dry run is the default.
+
+    python -m salm.data.tier3 --plan                      # estimate only, no network
+    DEEPSEEK_API_KEY=... python -m salm.data.tier3 --run --n-accept 100 --max-calls 400
+
+Acceptance (all must hold):
+  1. JSON parses and has puzzle, solver_code, answer, tempting, reasoning
+  2. solve() runs in a separate isolated python process (5 s timeout) and str(solve())
+     equals the stated answer
+  3. a second call at temperature 0, shown only the puzzle, ends with the same answer
+  4. the puzzle is not a near-duplicate of one already accepted or of Tier-1 data
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from ..llm import CachedLLM
+
+# Structures deliberately outside the 8 Tier-1 train families and the 2 OOD families.
+SEED_FAMILIES = ["calendar_reasoning", "clock_angles", "counting_combinatorics", "probability_simple",
+                 "unit_conversion_trap", "percent_change_trap"]
+
+GEN_PROMPT = """Generate one new puzzle of type "{family}" (variation #{i}).
+Requirements:
+- The puzzle must have a single exact answer that a careless solver gets wrong.
+- Give a Python function `solve()` using only the standard library that computes the exact answer and returns it as a string, formatted exactly like "answer".
+- Give step-by-step reasoning as short sentences, each ending with a period.
+Return only JSON with keys: "puzzle", "solver_code", "answer", "tempting", "reasoning"."""
+
+CHECK_PROMPT = """Solve the puzzle. Think briefly, then give the final line exactly as
+ANSWER: <answer>
+
+Puzzle: {puzzle}"""
+
+
+def run_solver(code: str, timeout=5.0) -> str | None:
+    """Execute solver code in a fresh, isolated interpreter (-I, empty temp cwd, timeout)."""
+    with tempfile.TemporaryDirectory() as d:
+        src = Path(d) / "solver.py"
+        src.write_text(code + "\n\nprint(str(solve()))\n")
+        try:
+            r = subprocess.run([sys.executable, "-I", str(src)], cwd=d, capture_output=True,
+                               text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return None
+        return r.stdout.strip().splitlines()[-1] if r.returncode == 0 and r.stdout.strip() else None
+
+
+def norm(a: str) -> str:
+    return re.sub(r"[\s,]+", "", str(a)).rstrip(".").lower()
+
+
+def shingles(t, n=5):
+    w = re.findall(r"\w+", t.lower())
+    return {" ".join(w[i:i + n]) for i in range(max(len(w) - n + 1, 1))}
+
+
+def generate_seeds(llm: CachedLLM, n_accept=100, families=SEED_FAMILIES, oversample=2.5, existing=()):
+    per_fam = math.ceil(n_accept / len(families))
+    max_tries = math.ceil(per_fam * oversample)
+    accepted, stats = [], {"gen_calls": 0, "check_calls": 0, "bad_json": 0, "solver_fail": 0,
+                           "checker_disagree": 0, "near_dup": 0, "accepted": 0}
+    seen = [shingles(t) for t in existing]
+    for fam in families:
+        got = 0
+        for i in range(max_tries):
+            if got >= per_fam:
+                break
+            out = llm.chat([{"role": "user", "content": GEN_PROMPT.format(family=fam, i=i)}],
+                           temperature=0.9, sample_idx=i, json_mode=True)
+            stats["gen_calls"] += 1
+            if out is None:          # dry run: assume this candidate reaches the checker
+                stats["check_calls"] += 1
+                continue
+            try:
+                c = json.loads(out)
+                assert all(k in c for k in ("puzzle", "solver_code", "answer", "tempting", "reasoning"))
+            except Exception:
+                stats["bad_json"] += 1
+                continue
+            if norm(run_solver(c["solver_code"]) or "__none__") != norm(c["answer"]):
+                stats["solver_fail"] += 1
+                continue
+            sh = shingles(c["puzzle"])
+            if any(len(sh & s) / max(len(sh | s), 1) > 0.6 for s in seen):
+                stats["near_dup"] += 1
+                continue
+            fresh = llm.chat([{"role": "user", "content": CHECK_PROMPT.format(puzzle=c["puzzle"])}], temperature=0.0)
+            stats["check_calls"] += 1
+            m = re.search(r"ANSWER:\s*(.+)\s*$", fresh or "", re.M)
+            if not m or norm(m.group(1)) != norm(c["answer"]):
+                stats["checker_disagree"] += 1
+                continue
+            seen.append(sh)
+            reasoning = c["reasoning"] if isinstance(c["reasoning"], str) else " ".join(c["reasoning"])
+            accepted.append({"family": fam, "puzzle": c["puzzle"], "answer": str(c["answer"]),
+                             "tempting": str(c["tempting"]), "reasoning": reasoning, "tier": 3})
+            got += 1
+            stats["accepted"] += 1
+    return accepted, stats
+
+
+def plan(n_accept, max_calls, families=SEED_FAMILIES, accept_rate=0.4, oversample=2.5):
+    per_fam = math.ceil(n_accept / len(families))
+    worst_gen = math.ceil(per_fam * oversample) * len(families)
+    exp_gen = math.ceil(n_accept / accept_rate)
+    exp_check = math.ceil(exp_gen * 0.6)  # only candidates whose solver passes reach the checker
+    return {
+        "in_distribution_reasoning": "Tier-1 + signal writer: 0 calls",
+        "ood_val_reasoning": "Tier-1 programmatic knights_knaves / river_crossing: 0 calls",
+        "novel_seed_puzzles": n_accept,
+        "expected_calls": {"generate": exp_gen, "check": exp_check, "total": exp_gen + exp_check},
+        "worst_case_calls": {"generate": worst_gen, "check": worst_gen, "total": 2 * worst_gen},
+        "hard_cap": max_calls,
+        "expected_tokens": {"prompt": (exp_gen + exp_check) * 250, "completion": exp_gen * 700 + exp_check * 300},
+        "note": f"assumes ~{int(accept_rate * 100)}% acceptance; the cap stops the run regardless",
+    }
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    g = ap.add_mutually_exclusive_group(required=True)
+    g.add_argument("--plan", action="store_true", help="print the estimate; no network")
+    g.add_argument("--dry-run", action="store_true", help="walk the pipeline against the cache; no network")
+    g.add_argument("--run", action="store_true", help="make real calls (needs DEEPSEEK_API_KEY)")
+    ap.add_argument("--n-accept", type=int, default=100)
+    ap.add_argument("--max-calls", type=int, default=400)
+    ap.add_argument("--model", default="deepseek-chat")
+    ap.add_argument("--cache", default="api_cache")
+    ap.add_argument("--data", default="data")
+    ap.add_argument("--out", default="data/tier3.jsonl")
+    a = ap.parse_args()
+    print(json.dumps(plan(a.n_accept, a.max_calls), indent=1))
+    if a.plan:
+        return
+    llm = CachedLLM(a.cache, a.max_calls, a.model, dry_run=not a.run)
+    existing = []
+    for name in ("train", "test_in", "ood"):
+        p = Path(a.data) / f"{name}.jsonl"
+        if p.exists():
+            existing += [json.loads(l)["puzzle"] for l in open(p)]
+    acc, stats = generate_seeds(llm, a.n_accept, existing=existing)
+    print(json.dumps({"stats": stats, "llm": llm.report()}, indent=1))
+    if a.run:
+        with open(a.out, "w") as f:
+            for i, r in enumerate(acc):
+                f.write(json.dumps({**r, "id": f"tier3_{r['family']}_{i:05d}"}) + "\n")
+        print(f"wrote {len(acc)} rows to {a.out}")
+
+
+if __name__ == "__main__":
+    main()

@@ -15,6 +15,11 @@ salm/model.py           SignalTokenizer, signal encoder, decoder w/ cross-attn
 salm/train.py           phase1_step, cache_teacher_hidden, phase2_step, runs A-E
 salm/evaluate.py        greedy decode, exact/substring match, attention audit (H5)
 salm/writer.py          signal writer: k samples, answer-match verify, self-distill
+salm/llm.py             DeepSeek client: hard call cap, disk cache, dry run, .env key
+salm/data/tier3.py      novel seed puzzles via API, solver-executed + fresh-solve check
+salm/summarize.py       runs/*/eval json -> runs/summary.md
+kaggle/kernel/          Kaggle kernel (2x T4): one run queue per GPU, resumable
+scripts/kaggle_prepare.py  builds the salm-code and salm-data Kaggle datasets
 scripts/smoke_test.py   CPU end-to-end check (~3 min)
 ```
 
@@ -38,6 +43,43 @@ python -m salm.writer --ckpt runs/B/phase1.pt --n-per-family 100 --k 5 --rounds 
 Presets: `full` (d=512, 8+2 layers, 42M params, the doc's config), `small` (6.6M), `tiny` (0.3M, CPU).
 For a clean signal ablation, train E from scratch (no `--teacher`): with a teacher the
 dropped technique's tokenizer weights are simply unused but the decoder was trained with it.
+
+## Kaggle (2x T4)
+Adapted from the KaggleOPS layout (code dataset + data dataset + script kernel).
+```bash
+python scripts/kaggle_prepare.py                 # data, signals, kaggle/upload_{code,data}
+kaggle datasets create -p kaggle/upload_code     # later: kaggle datasets version -p ... -m "msg"
+kaggle datasets create -p kaggle/upload_data
+kaggle kernels push -p kaggle/kernel
+kaggle kernels output vinayakm01/salm-training -p kaggle/output
+```
+- The 42M model doesn't need DDP, so the two T4s run two queues at once:
+  GPU 0 runs B, C and D, then their evals. GPU 1 runs A, the 8 E ablations, then evals.
+  `runs/summary.md` collects the results.
+- Every phase checkpoints each epoch (atomic write, optimizer included) and a rerun
+  resumes or skips finished phases. If a session dies, attach the previous output as a
+  dataset containing `runs/` and push again.
+- No internet in the kernel: signals are precomputed locally and shipped in salm-data;
+  BM25 is built in, so only torch/numpy/sklearn are needed at train time.
+- Env overrides: `SALM_PRESET` (full|small|tiny), `SALM_EPOCHS`.
+- Eval decodes in batches of 32 rows (causal attention lets right-padded rows share a
+  forward pass), roughly 20x faster than one row at a time.
+
+## API usage (DeepSeek), kept minimal
+| need | source | API calls |
+|---|---|---|
+| in-distribution reasoning | Tier-1 templates + signal writer | 0 |
+| OOD val reasoning | Tier-1 programmatic knights_knaves / river_crossing | 0 |
+| novel puzzle structures (100 seeds) | `salm.data.tier3` | ~400 expected, hard cap 400 |
+
+```bash
+cp .env.example .env        # put DEEPSEEK_API_KEY=... in .env (git-ignored)
+python -m salm.data.tier3 --plan       # estimate, no network
+python -m salm.data.tier3 --dry-run    # walk the pipeline against the cache, no network
+python -m salm.data.tier3 --run --n-accept 100 --max-calls 400
+```
+Every response is cached in `api_cache/` (re-runs cost 0 calls), and `api_cache/ledger.json`
+counts real calls across runs; the run stops at the cap. `--n-accept 50` roughly halves it.
 
 ## Data
 | split | rows | families |

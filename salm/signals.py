@@ -109,6 +109,31 @@ class GlinerExtractor:
                  "score": float(e["score"])} for e in ents]
 
 
+# --------------------------------------------------------------------------- bm25
+class BM25Okapi:
+    """Minimal Okapi BM25 (k1=1.5, b=0.75), so Kaggle kernels need no extra package."""
+
+    def __init__(self, corpus, k1=1.5, b=0.75):
+        from collections import Counter
+        self.k1, self.b = k1, b
+        self.tf = [Counter(d) for d in corpus]
+        self.len = np.array([len(d) for d in corpus], dtype=np.float64)
+        self.avgdl = self.len.mean() if len(corpus) else 0.0
+        df = Counter(w for d in self.tf for w in d)
+        n = len(corpus)
+        self.idf = {w: float(np.log((n - c + 0.5) / (c + 0.5) + 1.0)) for w, c in df.items()}
+
+    def get_scores(self, query):
+        scores = np.zeros(len(self.tf))
+        norm = self.k1 * (1 - self.b + self.b * self.len / max(self.avgdl, 1e-9))
+        for w in set(query):
+            if w not in self.idf:
+                continue
+            f = np.array([d.get(w, 0) for d in self.tf], dtype=np.float64)
+            scores += self.idf[w] * f * (self.k1 + 1) / (f + norm)
+        return scores
+
+
 # --------------------------------------------------------------------------- fitted extractors
 class SignalExtractor:
     def __init__(self, top_k=5, bm25_k=3):
@@ -117,7 +142,6 @@ class SignalExtractor:
 
     def fit(self, train_rows):
         from gensim.models import Word2Vec
-        from rank_bm25 import BM25Okapi
         from sklearn.feature_extraction.text import CountVectorizer, HashingVectorizer, TfidfVectorizer
         from sklearn.linear_model import LogisticRegression
 

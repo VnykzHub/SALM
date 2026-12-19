@@ -142,13 +142,30 @@ def make_opt(model, lr, total_steps, warmup=100):
 
 def train_phase(model, rows, sig_cache, phase, epochs, bs, lr, n_pause, out_dir=None,
                 teacher_cache=None, lam=0.5, log_every=20, max_steps=None):
+    """Train one phase. With out_dir, checkpoints after every epoch (weights, optimizer,
+    scheduler, scaler) and resumes from phase{N}.pt if it exists, skipping the phase
+    entirely if that checkpoint is marked done. Kaggle sessions die; this makes a rerun
+    of the same command pick up where it stopped."""
     steps = epochs * math.ceil(len(rows) / bs)
     if max_steps:
         steps = min(steps, max_steps)
     opt, sched = make_opt(model, lr, steps, warmup=min(100, max(1, steps // 10)))
     scaler = torch.amp.GradScaler("cuda") if model.device.type == "cuda" else None
-    hist, step, t0 = [], 0, time.time()
-    for ep in range(epochs):
+    hist, step, t0, start_ep = [], 0, time.time(), 0
+    ck_path = Path(out_dir) / f"phase{phase}.pt" if out_dir is not None else None
+    if ck_path is not None and ck_path.exists():
+        ck = torch.load(ck_path, map_location=model.device)
+        model.load_state_dict(ck["state"])
+        if ck.get("done"):
+            print(f"[phase{phase}] {ck_path} is complete, skipping", flush=True)
+            return hist
+        if "opt" in ck:
+            opt.load_state_dict(ck["opt"]); sched.load_state_dict(ck["sched"])
+            if scaler is not None and ck.get("scaler"):
+                scaler.load_state_dict(ck["scaler"])
+        start_ep, step = ck["epoch"] + 1, ck.get("step", 0)
+        print(f"[phase{phase}] resuming from {ck_path} at epoch {start_ep}", flush=True)
+    for ep in range(start_ep, epochs):
         model.train()
         for batch in batches(rows, bs, shuffle=True, seed=ep):
             if phase == 1:
@@ -165,16 +182,24 @@ def train_phase(model, rows, sig_cache, phase, epochs, bs, lr, n_pause, out_dir=
                       f" ({time.time() - t0:.0f}s)", flush=True)
             if max_steps and step >= max_steps:
                 break
-        if out_dir is not None:
-            save_ckpt(model, Path(out_dir) / f"phase{phase}.pt", extra={"epoch": ep, "n_pause": n_pause})
-        if max_steps and step >= max_steps:
+        finished = ep == epochs - 1 or bool(max_steps and step >= max_steps)
+        if ck_path is not None:
+            save_ckpt(model, ck_path, extra={
+                "epoch": ep, "step": step, "n_pause": n_pause, "done": finished,
+                "opt": opt.state_dict(), "sched": sched.state_dict(),
+                "scaler": scaler.state_dict() if scaler is not None else None})
+        if finished:
             break
     return hist
 
 
 def save_ckpt(model, path, extra=None):
+    """Atomic save (tmp file then os.replace) so a killed session never leaves a torn file."""
+    import os
     path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save({"cfg": model.cfg.to_dict(), "state": model.state_dict(), **(extra or {})}, path)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    torch.save({"cfg": model.cfg.to_dict(), "state": model.state_dict(), **(extra or {})}, tmp)
+    os.replace(tmp, path)
 
 
 def load_ckpt(path, device="cpu"):
@@ -221,10 +246,16 @@ def main():
     if 1 in phases and not a.teacher:
         train_phase(model, data["train"], sig_cache, 1, a.epochs, a.bs, a.lr, n_pause, out, max_steps=a.max_steps)
     if 2 in phases:
-        teacher = copy.deepcopy(model)
-        tcache = cache_teacher_hidden(teacher, data["train"], sig_cache, n_pause)
-        torch.save(tcache, out / "teacher_hidden.pt")
-        del teacher
+        tpath = out / "teacher_hidden.pt"
+        if tpath.exists():
+            tcache = torch.load(tpath)
+        else:
+            if (out / "phase2.pt").exists():
+                raise RuntimeError(f"{out}/phase2.pt exists but teacher_hidden.pt is missing")
+            teacher = copy.deepcopy(model)
+            tcache = cache_teacher_hidden(teacher, data["train"], sig_cache, n_pause)
+            torch.save(tcache, tpath)
+            del teacher
         train_phase(model, data["train"], sig_cache, 2, a.epochs, a.bs, a.lr, n_pause, out,
                     teacher_cache=tcache, lam=a.lam, max_steps=a.max_steps)
 

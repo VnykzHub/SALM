@@ -4,3 +4,8 @@ runs/
 *.pt
 data/signals.pkl
 data/extractor.pkl
+kaggle/upload_code/
+kaggle/upload_data/
+kaggle/output/
+api_cache/
+.env

@@ -29,23 +29,42 @@ _ANS_RE = re.compile(r"The answer is:\s*(.+?)\.?\s*$", re.S)
 
 
 @torch.no_grad()
-def generate(model, row, sig, mode="phase2", n_pause=6, max_new=400, sample=False, temp=1.0, gen=None):
-    """Returns (generated ids after ASST, decoded answer text after ANS)."""
+def generate_batch(model, rows, sigs, mode="phase2", n_pause=6, max_new=400, sample=False, temp=1.0, gen=None):
+    """Batched greedy/sampled decoding. Rows are right-padded; because attention is
+    causal, padding after a row's last token never affects it, so each step reads the
+    logits at every row's own last position. Returns [generated ids after ASST] per row."""
     model.eval()
-    ids = prompt_ids(row)
     forced = [REASON] + ([pause_id(k) for k in range(n_pause)] + [ANS] if mode == "phase2" else [])
-    new = list(forced)
+    seqs = [prompt_ids(r) + forced for r in rows]
+    starts = [len(prompt_ids(r)) for r in rows]
+    done = [False] * len(rows)
+    tl = [len(r["puzzle"]) for r in rows]
     for _ in range(max_new):
-        seq = (ids + new)[-model.cfg.max_len:]
-        x = torch.tensor([seq], device=model.device)
-        logits = model(x, [sig], [len(row["puzzle"])])["logits"][0, -1].float()
-        if sample:
-            nxt = int(torch.multinomial((logits / temp).softmax(-1), 1, generator=gen))
-        else:
-            nxt = int(logits.argmax())
-        new.append(nxt)
-        if nxt == END:
+        if all(done):
             break
+        L = min(max(len(s) for s in seqs), model.cfg.max_len)
+        x = torch.zeros(len(rows), L, dtype=torch.long, device=model.device)
+        last = []
+        for i, s in enumerate(seqs):
+            s = s[-L:]
+            x[i, : len(s)] = torch.tensor(s, device=model.device)
+            last.append(len(s) - 1)
+        logits = model(x, sigs, tl)["logits"].float()
+        logits = logits[torch.arange(len(rows), device=model.device), torch.tensor(last, device=model.device)]
+        if sample:
+            nxt = torch.multinomial((logits / temp).softmax(-1).cpu(), 1, generator=gen).squeeze(1).tolist()
+        else:
+            nxt = logits.argmax(-1).tolist()
+        for i, t in enumerate(nxt):
+            if not done[i]:
+                seqs[i].append(int(t))
+                done[i] = t == END
+    return [s[st:] for s, st in zip(seqs, starts)]
+
+
+def generate(model, row, sig, mode="phase2", n_pause=6, max_new=400, sample=False, temp=1.0, gen=None):
+    """Single row. Returns (generated ids after ASST, decoded answer text after ANS)."""
+    new = generate_batch(model, [row], [sig], mode, n_pause, max_new, sample, temp, gen)[0]
     return new, answer_text(new)
 
 
@@ -72,12 +91,16 @@ def extract_answer(ans_text):
     return m.group(1).strip() if m else ans_text.strip()
 
 
-def evaluate(model, rows, sig_cache, mode="phase2", n_pause=6, max_new=400, show=0):
+def evaluate(model, rows, sig_cache, mode="phase2", n_pause=6, max_new=400, show=0, bs=32):
     exact = sub = 0
     per_family = defaultdict(lambda: [0, 0, 0])
     lens, samples = [], []
-    for r in rows:
-        new, ans = generate(model, r, sig_cache[r["id"]], mode, n_pause, max_new)
+    outs = []
+    for i in range(0, len(rows), bs):
+        chunk = rows[i:i + bs]
+        outs += generate_batch(model, chunk, [sig_cache[r["id"]] for r in chunk], mode, n_pause, max_new)
+    for r, new in zip(rows, outs):
+        ans = answer_text(new)
         gt = r["final_answer"]
         e, s = extract_answer(ans) == gt, gt in decode(new)
         exact += e; sub += s
