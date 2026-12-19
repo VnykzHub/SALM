@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+runs/
+*.pt
+data/signals.pkl
+data/extractor.pkl
